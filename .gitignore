@@ -1,0 +1,16 @@
+.work/
+dist/
+node_modules/
+__pycache__/
+assets/drive.dex
+assets/logo.png
+downloads/
+backups/
+settings.json
+*.yunx
+*.toolpkg
+*.sha256
+yunx_drive-*-agpl-source.zip
+*.SHA256SUMS
+.env
+.env.*
