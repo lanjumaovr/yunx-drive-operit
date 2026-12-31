@@ -1,0 +1,35 @@
+{
+  "schema_version": 1,
+  "toolpkg_id": "yunx_drive",
+  "version": "1.3.3",
+  "api_version": "1.0.0",
+  "main": "dist/main.js",
+  "display_name": {
+    "zh": "云析助手 · 网盘下载",
+    "en": "YunX Drive Companion"
+  },
+  "description": {
+    "zh": "非官方 · 识别分享、公开目录、网页登录、分片下载与云析联动。 AGPL-3.0，随包提供源码。",
+    "en": "Share browser, web sign-in, range downloads and YunX handoff. AGPL-3.0; source included."
+  },
+  "enabled_by_default": true,
+  "subpackages": [
+    {
+      "id": "yunx_drive_tools",
+      "entry": "dist/tools.js"
+    }
+  ],
+  "resources": [
+    {
+      "key": "drive_engine",
+      "path": "assets/drive.dex",
+      "mime": "application/octet-stream"
+    },
+    {
+      "key": "package_logo",
+      "path": "assets/logo.png",
+      "mime": "image/png"
+    }
+  ],
+  "logo": "package_logo"
+}
