@@ -11,6 +11,10 @@ python3 make-logo.py || exit 1
 mkdir -p .work/archivetest || exit 1
 javac --release 8 -d .work/archivetest native/Portable.java tests/PortableTest.java || exit 1
 java -cp .work/archivetest app.operit.yunx.login.PortableTest || exit 1
+# Exercise the download engine against in-process HTTP responses, without the network.
+T=$(mktemp -d .work/build/engine-test.XXXXXX) || exit 1
+javac --release 17 -encoding UTF-8 -d "$T" native/Engine.java tests/EngineRegression.java tests/engine/android/content/Context.java tests/engine/app/operit/yunx/v1/Downloads.java &&
+java -Djava.io.tmpdir="$TMPDIR" -cp "$T" app.operit.yunx.v1.EngineRegression || exit 1
 if [ -f .work/r8.jar ] && [ -f .work/ui/android.jar ] && [ -f .work/ui/webkit.jar ]; then
   sha256sum -c - <<'SUMS' || exit 1
 58366f77067207c39a17d469de7b05701d2877212a9c55201bcb0af43e59e903  .work/r8.jar

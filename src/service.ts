@@ -90,7 +90,7 @@ export function handoff(s: Share) {
 let loaded: Promise<void> | undefined;
 async function engine() {
   loaded ??= (async () => {
-    const path = await ToolPkg.readResource('drive_engine', 'yunx-drive-1.3.3.dex', true);
+    const path = await ToolPkg.readResource('drive_engine', 'yunx-drive-1.3.4.dex', true);
     Java.loadDex(path);
   })().catch((e) => { loaded = undefined; throw e; });
   await loaded;
@@ -192,7 +192,7 @@ export async function enqueue(url: string, name: string, source: Source, resume 
       job === '!BUSY'
         ? '任务正在运行。'
         : job === '!RESUME'
-          ? '此记录不能续传，请使用原文件名、原平台和可续传任务号。'
+          ? '断点记录不匹配或已失效；旧版未完成的任务请重新下载。'
           : '无法创建下载任务，请检查文件地址和目录权限。',
     );
   return {
@@ -227,12 +227,14 @@ export async function download(a: Args) {
 }
 const errors: Record<string, string> = {
   HTTP_412: '文件版本已变，请重新下载。',
+  HTTP_416: '源站不再接受该分片，请重新下载。',
   RESUME: '断点记录不匹配，请新建任务。',
   EMPTY: '不能下载空文件。',
   NOT_FILE: '返回了网页或登录提示，请转到云析。',
-  CHANGED: '文件版本或下载主机已变化，不能续传。',
+  CHANGED: '源文件版本或实际下载地址已变，请重新下载。',
   HTTPS: '只允许公开 HTTPS。',
-  RANGE: '分片范围不符，已停止。',
+  RANGE: '分片范围或长度与原文件不符，已停止，请重新下载。',
+  ENCODING: '源站返回不支持的内容编码，已停止。',
   SPACE: '空间不足。',
   SIZE: '文件长度异常。',
   TIMEOUT: '连接超时。',

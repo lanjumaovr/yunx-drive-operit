@@ -128,7 +128,7 @@ async function tests() {
   assert(view(2).some((n) => n.props.text === '网页登录'));
   assert(view(3).some((n) => n.props.text === '512'));
   assert(view(3).some((n) => n.props.text === '开源与许可'));
-  assert(view(3).some((n) => (n.props.text || '').includes('yunx_drive-v1.3.3-agpl-source.zip')));
+  assert(view(3).some((n) => (n.props.text || '').includes('yunx_drive-v1.3.4-agpl-source.zip')));
   store.source = 'xunlei';
   assert(!view(3).some((n) => n.props.text === '512'));
   const click = async (label) => {

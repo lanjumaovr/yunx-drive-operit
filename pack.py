@@ -16,6 +16,8 @@ SOURCE = (
     'native/Engine.java', 'native/Spaces.java', 'native/Login.java', 'native/Account.java',
     'native/Identity.java', 'native/Portable.java', 'native/Downloads.java',
     'tests/PortableTest.java', 'tests/LanzouRegression.java', 'tests/run.cjs',
+    'tests/EngineRegression.java', 'tests/engine/android/content/Context.java',
+    'tests/engine/app/operit/yunx/v1/Downloads.java',
 )
 RUNTIME = (
     'dist/main.js', 'dist/screen.js', 'dist/service.js', 'dist/share.js', 'dist/tools.js',

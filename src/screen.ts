@@ -426,7 +426,7 @@ export default function screen(ctx: ComposeDslContext): ComposeNode {
                   button('用原链接续传', () => {
                     setResume(j.job);
                     tabTo(0);
-                    ctx.showToast('重新提交同一文件，已保存的断点会被复用。');
+                    ctx.showToast('重新提交同一文件；下载地址和文件版本一致才会复用断点。');
                   }),
                 ]
               : []),
@@ -472,7 +472,7 @@ export default function screen(ctx: ComposeDslContext): ComposeNode {
               change(changed(cfg, { source, threads })),
             )),
         small(
-          `单任务最多 ${workers(cfg, source)} 路，按文件大小缩减。服务器不支持 Range 时使用单路。档位不是实际网速倍数。`,
+          `单任务最多 ${workers(cfg, source)} 路，按文件大小缩减。仅支持 Range 且提供强 ETag 的源站使用分片；否则使用单路下载。档位不是实际网速倍数。`,
         ),
       ),
       card(
@@ -520,7 +520,7 @@ export default function screen(ctx: ComposeDslContext): ComposeNode {
       card(
         strong('开源与许可'),
         small('本插件按 GNU AGPL 第 3 版发布，不附带担保。上游 YunX © 2026 CYQawa。'),
-        small('对应源码在本版本安装包内，也可从同一发布位置获取 yunx_drive-v1.3.3-agpl-source.zip。许可与署名见 LICENSE、NOTICE.md。'),
+        small('对应源码在本版本安装包内，也可从同一发布位置获取 yunx_drive-v1.3.4-agpl-source.zip。许可与署名见 LICENSE、NOTICE.md。'),
       ),
     );
   }

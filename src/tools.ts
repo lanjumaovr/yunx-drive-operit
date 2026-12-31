@@ -2,7 +2,7 @@
 {
   "name": "yunx_drive_tools",
   "display_name": "云析助手 · 网盘下载",
-  "description": "非官方 v1.3.3。识别夸克、UC、百度、迅雷、139、123、115、光鸭、蓝奏云及优享版。夸克/UC 公开分享、123 目录、HTTPS 分片下载与 YunX 客户端联动。禁止传入账号密码、Cookie、档案密码或登录凭据。",
+  "description": "非官方 v1.3.4。识别夸克、UC、百度、迅雷、139、123、115、光鸭、蓝奏云及优享版。夸克/UC 公开分享、123 目录、HTTPS 分片下载与 YunX 客户端联动。禁止传入账号密码、Cookie、档案密码或登录凭据。",
   "category": "Utility",
   "tools": [
     {

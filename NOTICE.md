@@ -6,7 +6,7 @@
 
 **Copyright (C) 2026 CYQawa.** 参考 [YunX 1.3.1 源码快照](https://github.com/CYQawa/YunX/tree/ae85eb0354f12835edeb3ed219dff316bfadeb43)；上游相关源文件保留 GNU AGPL 第 3 版或（可选）后续版本（`AGPL-3.0-or-later`）的声明。[上游许可正文](https://github.com/CYQawa/YunX/blob/ae85eb0354f12835edeb3ed219dff316bfadeb43/LICENSE)。
 
-本项目为非官方 Operit 移植。改动记录（截至 2026-12-31）：将分享链接识别、公开目录请求和分片规划适配到 Operit；使用 TypeScript 重写工具与界面、Java 实现下载和网页会话管理，并以标准库实现 `.yunx` V1/V2 格式互操作；不附带原版 YunX 应用、资源或上游完整源码。1.3.3 增加蓝奏云会话兼容；本次发布整理增加许可和源码获取提示，无登录或下载逻辑改动。
+本项目为非官方 Operit 移植。改动记录（截至 2026-12-31）：将分享链接识别、公开目录请求和分片规划适配到 Operit；使用 TypeScript 重写工具与界面、Java 实现下载和网页会话管理，并以标准库实现 `.yunx` V1/V2 格式互操作；不附带原版 YunX 应用、资源或上游完整源码。1.3.3 增加蓝奏云会话兼容并补齐许可证与对应源码分发。1.3.4 修正原生下载的分片版本一致性和续传校验，新增离线回归。
 
 ## 独立依赖 / Separate dependencies
 
@@ -16,4 +16,4 @@
 
 ## 对应源码 / Corresponding Source
 
-本版本的对应源码为同目录或同一发布页面的 `yunx_drive-v1.3.3-agpl-source.zip`，包括 TypeScript、Java、编译期接口、图标生成器、构建与测试脚本。安装包本身是 ZIP，也含对应源码。重建与分发办法见 `README.md`。
+本版本的对应源码为同目录或同一发布页面的 `yunx_drive-v1.3.4-agpl-source.zip`，包括 TypeScript、Java、编译期接口、图标生成器、构建与测试脚本。安装包本身是 ZIP，也含对应源码。重建与分发办法见 `README.md`。
