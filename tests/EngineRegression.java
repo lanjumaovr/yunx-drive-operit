@@ -15,6 +15,7 @@ import java.util.stream.Stream;
 public final class EngineRegression {
     private static final String URL="https://fixture.yunx.test/file.bin", TAG="\"same-v1\"";
     private static final int SIZE=1024*1024;
+    private static final long RESERVE=8L*SIZE;
     private static final Pattern RANGE=Pattern.compile("bytes=(\\d+)-(\\d+)");
     private static volatile Fixture current;
 
@@ -22,6 +23,7 @@ public final class EngineRegression {
     private static final class Fixture {
         final String scenario;
         final AtomicInteger firstRequests=new AtomicInteger(), probes=new AtomicInteger(), full=new AtomicInteger(), ranges=new AtomicInteger(), conditional=new AtomicInteger(), redirected=new AtomicInteger();
+        final AtomicInteger bodyReads=new AtomicInteger();
         final CountDownLatch secondRange=new CountDownLatch(1), release=new CountDownLatch(1);
         Fixture(String scenario){this.scenario=scenario;}
     }
@@ -67,7 +69,15 @@ public final class EngineRegression {
             }
             if(range.equals("bytes=0-0")){
                 f.probes.incrementAndGet();
-                if(test.equals("not-range")){f.full.incrementAndGet();return reply(200,SIZE,(byte)'B',null,null);}
+                if(test.equals("huge")){
+                    int code=reply(200,0,(byte)0,null,null);
+                    headers.put("Content-Length",Collections.singletonList(Long.toString(Long.MAX_VALUE)));return code;
+                }
+                if(Set.of("not-range","pause-whole","unknown-space","unknown-ok","publish-space").contains(test)){
+                    f.full.incrementAndGet();int code=reply(200,SIZE,(byte)'B',null,null);
+                    if(test.startsWith("unknown-"))headers.remove("Content-Length");
+                    return code;
+                }
                 if(test.equals("refuse-probe"))return reply(416,0,(byte)0,null,null);
                 String tag=test.equals("missing")||test.equals("retry")||test.equals("bad-full")?null:test.equals("weak")?"W/"+TAG:test.equals("list-tag")?"\"a\", \"b\"":TAG;
                 int code=reply(206,1,(byte)'A',tag,"bytes 0-0/"+SIZE);
@@ -96,6 +106,25 @@ public final class EngineRegression {
         }
         @Override public InputStream getInputStream() throws IOException {
             getResponseCode();
+            f.bodyReads.incrementAndGet();
+            if(Set.of("pause-whole","unknown-space","publish-space").contains(f.scenario)){
+                return new FilterInputStream(new ByteArrayInputStream(body)){
+                    int readBytes;
+                    @Override public int read(byte[] b,int off,int len)throws IOException{
+                        if(f.scenario.equals("pause-whole")&&readBytes>0){
+                            f.secondRange.countDown();
+                            try{check(f.release.await(5,TimeUnit.SECONDS),"whole pause gate timed out");}
+                            catch(InterruptedException e){Thread.currentThread().interrupt();throw new IOException(e);}
+                        }
+                        // Reproduce writes consuming shared storage, or another job using space before publication.
+                        if(f.scenario.equals("unknown-space"))Downloads.available=RESERVE+SIZE+SIZE/2-readBytes;
+                        int n=super.read(b,off,len);
+                        if(n>0)readBytes+=n;
+                        if(n<0&&f.scenario.equals("publish-space"))Downloads.available=RESERVE+SIZE-1;
+                        return n;
+                    }
+                };
+            }
             if(!cut)return new ByteArrayInputStream(body);
             return new InputStream(){
                 int left=SIZE/4;
@@ -157,6 +186,66 @@ public final class EngineRegression {
         check(row[12].equals("1")&&Long.parseLong(row[5])>0,"no reusable range");
         return id;
     }
+    /** A task's own temporary file is different from its published result. */
+    private static Path part(Path root,String id){return root.resolve("downloads").resolve(id).resolve(".part");}
+    /** Verify the preflight, streaming and final publication checks without allocating large files. */
+    private static void spaceChecks(Path all)throws Exception {
+        try{
+            for(String scenario:new String[]{"stable","not-range","missing","huge"}){
+                Fixture f=current=new Fixture(scenario);Path root=Files.createDirectory(all.resolve("space-"+scenario));
+                Downloads.available=scenario.equals("huge")?Long.MAX_VALUE:RESERVE+2L*SIZE-1;
+                String id=start(root,URL,"",1,0);
+                String[] row=await(root,id,"failed");absent(root,id);
+                check("SPACE".equals(row[13])&&f.bodyReads.get()==0&&!Files.exists(part(root,id)),"preflight did not reject before reading: "+scenario);
+            }
+            Path root=Files.createDirectory(all.resolve("space-resume"));
+            Downloads.available=Long.MAX_VALUE;
+            String id=pause(root);
+            long retained=Long.parseLong(await(root,id,"paused")[5]);
+            check(retained<SIZE&&Files.size(part(root,id))==SIZE,"fixture did not create a sparse checkpoint");
+            Downloads.available=RESERVE+2L*SIZE-retained-1;
+            Fixture insufficient=current=new Fixture("stable");
+            check(id.equals(resume(root,URL,id)),"resume did not start");
+            String[] failed=await(root,id,"failed");absent(root,id);
+            check("SPACE".equals(failed[13])&&"1".equals(failed[12])&&insufficient.ranges.get()==0&&Files.exists(part(root,id)),"preallocated size counted as saved data, or valid checkpoint lost");
+            Downloads.available++;
+            current=new Fixture("stable");
+            check(id.equals(resume(root,URL,id)),"resume at exact budget did not start");
+            await(root,id,"done");body(root,id,SIZE,(byte)'A');
+            for(String scenario:new String[]{"unknown-space","publish-space"}){
+                current=new Fixture(scenario);Path target=Files.createDirectory(all.resolve(scenario));
+                Downloads.available=RESERVE+2L*SIZE;
+                String bad=start(target,URL,"",1,0);
+                String[] row=await(target,bad,"failed");absent(target,bad);
+                check("SPACE".equals(row[13])&&!Files.exists(part(target,bad)),"late shortage not handled: "+scenario);
+                long received=Long.parseLong(row[5]);
+                // A streaming SPACE error resets the failed attempt's progress; publication sees all bytes.
+                check(received==(scenario.equals("publish-space")?SIZE:0),"shortage occurred in the wrong phase: "+scenario);
+            }
+        }finally{Downloads.available=Long.MAX_VALUE;}
+    }
+    /** Verify cleanup only for non-resumable jobs and only after the active writer has returned. */
+    private static void cleanupChecks(Path all)throws Exception {
+        Path root=Files.createDirectory(all.resolve("pause-whole"));
+        Fixture pause=current=new Fixture("pause-whole");String id=start(root,URL,"",1,0);
+        try{
+            check(pause.secondRange.await(6,TimeUnit.SECONDS)&&Files.size(part(root,id))>0,"no partial whole-file bytes");
+            check("requested".equals(Engine.pause(root.toString(),id)),"whole-file pause not accepted");
+        }finally{pause.release.countDown();}
+        check("0".equals(await(root,id,"paused")[12])&&!Files.exists(part(root,id)),"whole-file pause left temp data");
+        absent(root,id);
+        current=new Fixture("retry");
+        String failed=start(root,URL,"",1,0);
+        check("IO".equals(await(root,failed,"failed")[13])&&!Files.exists(part(root,failed)),"failed whole-file task left temp data");
+        absent(root,failed);
+        String interrupted="0123456789abcdef";
+        Path orphan=part(root,interrupted);
+        Files.createDirectory(orphan.getParent());
+        Files.write(orphan,new byte[]{1,2,3});
+        Files.writeString(orphan.resolveSibling("state"),"state=running\ntime=1\nresume=0\n");
+        await(root,interrupted,"interrupted");
+        check(!Files.exists(orphan),"interrupted whole-file task left temp data");
+    }
     public static void main(String[] args)throws Exception {
         Path all=Files.createTempDirectory("yunx-engine-regression-");
         try{
@@ -167,7 +256,9 @@ public final class EngineRegression {
                 @Override protected URLConnection openConnection(URL u){return new Reply(u,current);}
             }:null);
 
-            for(String name:new String[]{"missing","weak","not-range","refuse-probe","list-tag","duplicate","retry"}){
+            spaceChecks(all);
+            cleanupChecks(all);
+            for(String name:new String[]{"missing","weak","not-range","refuse-probe","list-tag","duplicate","retry","unknown-ok"}){
                 Fixture f=current=new Fixture(name);Path root=Files.createDirectory(all.resolve(name));
                 String id=start(root,URL,"",4,name.equals("retry")?1:0);
                 String[] row=await(root,id,"done");
@@ -182,7 +273,7 @@ public final class EngineRegression {
                 Fixture bad=current=new Fixture(name);Path root=Files.createDirectory(all.resolve(name));
                 String uid=start(root,URL,"",4,0);
                 String[] row=await(root,uid,"failed");absent(root,uid);
-                check(!row[12].equals("1"),"invalid checkpoint usable: "+name);
+                check(!row[12].equals("1")&&!Files.exists(part(root,uid)),"invalid checkpoint was kept: "+name);
                 check(bad.redirected.get()==0,"range redirect was followed: "+name);
             }
             Path late=Files.createDirectory(all.resolve("late-change"));
@@ -197,19 +288,19 @@ public final class EngineRegression {
             Path changed=Files.createDirectory(all.resolve("resume-target"));String old=pause(changed);
             Fixture other=current=new Fixture("stable");check(old.equals(resume(changed,URL+"?other=1",old)),"old task was not evaluated");
             String[] failed=await(changed,old,"failed");absent(changed,old);
-            check("CHANGED".equals(failed[13])&&other.ranges.get()==0,"reused checkpoint on a different URI");
-            // Simulate the missing fields of a v1.3.3 checkpoint. Keep its bytes untouched.
+            check("CHANGED".equals(failed[13])&&other.ranges.get()==0&&!Files.exists(part(changed,old)),"unsafe checkpoint was reused or kept for a different URI");
+            // Simulate the missing fields of a v1.3.3 checkpoint, which must not be reused.
             Path legacy=Files.createDirectory(all.resolve("legacy-checkpoint"));String stale=pause(legacy);
             Path state=legacy.resolve("downloads").resolve(stale).resolve("state");
             Properties props=new Properties();
             try(InputStream in=Files.newInputStream(state)){props.load(in);}
             props.remove("checkpoint");props.remove("target");
             try(OutputStream out=Files.newOutputStream(state)){props.store(out,null);}
-            check("0".equals(await(legacy,stale,"paused")[12]),"legacy checkpoint advertised");
+            check("0".equals(await(legacy,stale,"paused")[12])&&!Files.exists(part(legacy,stale)),"legacy checkpoint advertised or not reclaimed");
             Fixture unused=current=new Fixture("stable");
             check("!RESUME".equals(resume(legacy,URL,stale))&&unused.probes.get()==0,"unsafe legacy checkpoint read");
             absent(legacy,stale);
-            System.out.println("PASS: same-size replacement before and during ranges; whole GET fallback and fresh retries; pinned ranges and URI-scoped checkpoints; legacy resume refused");
+            System.out.println("PASS: space for temp + output (fresh/resumed/unknown/final); stopped and failed temp cleanup; whole fallback; pinned ranges and URI-scoped checkpoints");
         }finally{
             try(Stream<Path> paths=Files.walk(all)){
                 for(Path p:(Iterable<Path>)paths.sorted(Comparator.reverseOrder())::iterator)Files.deleteIfExists(p);

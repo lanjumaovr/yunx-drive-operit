@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // 2026-12-31: Operit-specific downloader; upstream planning references are in NOTICE.md.
 // v1.3.4: pin the effective resource and validator before accepting any range bytes.
+// v1.3.5: budget for publication as well as the temp file; reclaim non-resumable data.
 package app.operit.yunx.v1;
 
 import java.io.*;
@@ -18,6 +19,7 @@ import java.util.regex.*;
 /** Local file locks coordinate invocations. Full URLs and account data stay off disk. */
 public final class Engine implements Runnable {
     private static final int MIB=1048576;
+    private static final long SPACE_RESERVE=8L*MIB;
     private static final Pattern RANGE=Pattern.compile("bytes (\\d+)-(\\d+)/(\\d+)");
     private static final Pattern STRONG_TAG=Pattern.compile("\"[!#-~]{1,200}\"");
     private static final String CHECKPOINT="2";
@@ -112,6 +114,10 @@ public final class Engine implements Runnable {
     }
     // Older checkpoints never bound the saved bytes to the effective URI.
     private static boolean canResume(Properties props){return CHECKPOINT.equals(props.getProperty("checkpoint"))&&"1".equals(props.getProperty("resume"));}
+    // Identify tasks that can still have a writer, including those waiting for a slot.
+    private static boolean mayWrite(String state){return "running".equals(state)||"queued".equals(state);}
+    // Remove only this task's .part file, never any published file or neighboring task.
+    private static boolean discardPart(File tmp){return !tmp.exists()||tmp.delete();}
     public static String status(String path,String id){
         File root=new File(path,"downloads");List<String> rows=new ArrayList<>();
         File[] dirs=id.isEmpty()?root.listFiles():new File[]{new File(root,id)};
@@ -119,12 +125,21 @@ public final class Engine implements Runnable {
         for(File d:dirs)try{
             if(!d.getName().matches("[a-f0-9]{16}")||!d.getParentFile().equals(root))continue;
             Properties v=load(d);String state=v.getProperty("state");
-            if((state.equals("running")||state.equals("queued"))&&!recent(v)){
-                try(Lease r=lock(new File(d,"lock"))){if(r!=null){v=load(d);state=v.getProperty("state");if(state.equals("running")||state.equals("queued"))state="interrupted";}}
+            File tmp=new File(d,".part");
+            if(mayWrite(state)?!recent(v):!canResume(v)&&tmp.isFile()){
+                // Reclaim leftovers from a dead worker or an older version only under its task lock.
+                try(Lease r=lock(new File(d,"lock"))){
+                    if(r!=null){
+                        v=load(d);state=v.getProperty("state");
+                        if(mayWrite(state)&&!recent(v))state="interrupted";
+                        if(!mayWrite(state)&&!canResume(v))discardPart(tmp);
+                    }
+                }
             }
             StringBuilder b=new StringBuilder(v.getProperty("time")).append('\t').append(d.getName()).append('\t').append(state);
             for(String key:new String[]{"name","source","bytes","total","bps","requested","parts","workers","active","resume","error","reused","output"}){
                 String value="resume".equals(key)?(canResume(v)?"1":"0"):v.getProperty(key,"");
+                if("error".equals(key)&&"CLEANUP".equals(value)&&!tmp.exists())value="";
                 b.append('\t').append(value.replaceAll("[\\t\\r\\n]","_"));
             }
             rows.add(b.toString());
@@ -235,9 +250,15 @@ public final class Engine implements Runnable {
         lastBytes=received.get();
         p.setProperty("reused",Long.toString(lastBytes));
     }
-    private void checkSpace(long size,long allocated)throws Rejected {
+    // Compare without adding byte counts: an advertised length can be as large as Long.MAX_VALUE.
+    private static void requireSpace(long remainingTemp,long output)throws Rejected {
+        long usable=Downloads.sharedUsableSpace()-SPACE_RESERVE;
+        if(usable<0||remainingTemp>usable||output>usable-remainingTemp)throw new Rejected("SPACE");
+    }
+    // Leave room for the rest of the download and a complete copy in system Downloads.
+    private static void checkSpace(long size,long retained)throws Rejected {
         if(size==0)throw new Rejected("EMPTY");
-        if(size>0&&size-allocated>root.getUsableSpace()-8L*MIB)throw new Rejected("SPACE");
+        if(size>0)requireSpace(size-retained,size);
     }
     // No trustworthy validator: use exactly one complete response and save no checkpoint.
     private void plan()throws IOException {
@@ -256,7 +277,8 @@ public final class Engine implements Runnable {
             String key=split?targetKey(resolved):"";
             if(resume&&(!split||!validator.equals(p.getProperty("etag"))||!key.equals(p.getProperty("target"))||
                 !Long.toString(size).equals(p.getProperty("total"))||part.length()!=size))throw new Rejected("CHANGED");
-            checkSpace(size,resume?part.length():0);
+            // setLength() can leave a sparse file: only validated checkpoint bytes count as retained.
+            checkSpace(size,resume?received.get():0);
             int count=resume?Integer.parseInt(p.getProperty("parts")):split?chunks(size,requested):1;
             if(split&&!resume)try(RandomAccessFile f=new RandomAccessFile(part,"rw")){f.setLength(size);}
             target=resolved;tag=validator;targetDigest=key;total=size;parts=count;ranged=split;
@@ -306,7 +328,11 @@ public final class Engine implements Runnable {
                     try(InputStream in=c.getInputStream()){
                         int n;while(!stopping()&&(n=in.read(buf))!=-1){
                             if(length>=0&&n>length-count)throw new Rejected(ranged?"RANGE":"SIZE");
-                            if(length<0&&dir.getUsableSpace()<8L*MIB+n)throw new Rejected("SPACE");
+                            if(length<0){
+                                // Keep room for this write and for a second copy of everything received so far.
+                                if(count>Long.MAX_VALUE-n)throw new Rejected("SIZE");
+                                requireSpace(n,count+n);
+                            }
                             throttle(n);if(stopping())break;
                             out.write(buf,0,n);count+=n;received.addAndGet(n);
                         }
@@ -355,19 +381,33 @@ public final class Engine implements Runnable {
                 pool.execute(()->{if(!stopping())try{piece(i,begin+offset,end);}catch(Throwable e){failPiece(e);}});
             }
         }finally{
+            // Even on interruption, do not release the lease or remove .part while a worker has it open.
             pool.shutdown();
-            while(!pool.awaitTermination(650,TimeUnit.MILLISECONDS))try{update("running");}catch(IOException e){failPiece(e);}
+            boolean interrupted=false;
+            for(;;){
+                try{if(pool.awaitTermination(650,TimeUnit.MILLISECONDS))break;}
+                catch(InterruptedException e){interrupted=true;failPiece(e);pool.shutdownNow();}
+                try{update("running");}catch(IOException e){failPiece(e);}
+            }
+            if(interrupted)Thread.currentThread().interrupt();
         }
         if(failure.get()!=null)throw new Rejected(failure.get());
         if(stopping())return;
         if(total<0){total=received.get();p.setProperty("total",String.valueOf(total));}
         if(total<=0||received.get()!=total||part.length()!=total)throw new Rejected("SIZE");
+        // Other tasks can consume space after preflight; recheck for the complete system copy.
+        requireSpace(0,total);
         // Publish only after every worker has stopped and the assembled length matches.
         final String output;
         try { output=Downloads.file(context,part,clean(p.getProperty("name"))); }
         catch(IOException e){throw new Rejected("SAVE");}
         p.setProperty("output",output);p.setProperty("resume","0");update("done");
-        part.delete();
+        discardPart(part);
+    }
+    // Pause/fail with only verified checkpoints left on disk. Preserve any original error.
+    private void finishIncomplete(String state,String error)throws IOException {
+        if(!canResume(p)&&!discardPart(part)&&error.isEmpty())error="CLEANUP";
+        p.setProperty("error",error);update(state);
     }
     @Override public void run(){
         try {
@@ -379,12 +419,12 @@ public final class Engine implements Runnable {
                 for(int i=0;;i++)try{plan();break;}catch(Rejected ex){throw ex;}catch(IOException ex){if(i>=retries||stopping())throw ex;Thread.sleep(400L*(i+1));}
                 update("running");transfer();
             }
-            if(stopping()&&!"done".equals(p.getProperty("state")))update("paused");
+            if(stopping()&&!"done".equals(p.getProperty("state")))finishIncomplete("paused","");
         }catch(Throwable e){
             try{
                 String error=reason(e);boolean invalid=invalidatesCheckpoint(error);
                 if(invalid){p.setProperty("resume","0");p.setProperty("reused","0");}
-                p.setProperty("error",error);update(!invalid&&stop.exists()?"paused":"failed");
+                finishIncomplete(!invalid&&stop.exists()?"paused":"failed",error);
             }catch(Exception ignored){}
         }finally{
             if(whole!=null)whole.disconnect();

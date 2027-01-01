@@ -25,6 +25,8 @@ import java.util.Locale;
 import static android.view.ViewGroup.LayoutParams.*;
 
 public final class Login {
+    // A process-wide lease shared by API and dashboard DEX instances, with no Activity stored in it.
+    private static final String WINDOW_LOCK="app.operit.yunx.account_window";
     static final String ROOT="/sdcard/Download/Operit/dev_package/yunx_drive";
     private final Activity a;
     private final String source, url, referer, resume;
@@ -36,6 +38,8 @@ public final class Login {
     private boolean failed, closed;
     private int sequence;
     private String profile, previous;
+    private long generation;
+    private Runnable done=()->{};
     private Spaces spaces;
     private boolean loginMode, autoLogin, pending;
     private int attempts;
@@ -44,10 +48,11 @@ public final class Login {
     private final Handler main=new Handler(Looper.getMainLooper());
     private final Runnable watch=this::watchLogin;
     // Refresh from the registered profile without visiting a website in the foreground.
-    public static void refresh(Activity a) {
-        if(a!=null&&!a.isDestroyed()&&!a.isFinishing())a.runOnUiThread(()->{
+    public static boolean refresh(Activity a) {
+        if(a==null||a.isDestroyed()||a.isFinishing()||!WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE))return false;
+        return new Handler(Looper.getMainLooper()).post(()->{
             if(a.isDestroyed()||a.isFinishing())return;
-            try{if(WebViewFeature.isFeatureSupported("MULTI_PROFILE"))new Spaces(a).refresh();}
+            try{new Spaces(a).refresh();}
             catch(RuntimeException|LinkageError ignored){}
         });
     }
@@ -86,38 +91,84 @@ public final class Login {
     private Login(Activity activity,String s,String page,String ref,int t,int j,int r,int k,String id) {
         a=activity; source=s; url=page; referer=ref; threads=t; jobs=j; retry=r; limit=k; resume=id;
     }
-    // Only enqueue UI work for a live activity; no persistent reference to the Activity.
-    public static boolean show(Activity a,String op,String s,String page,String ref,int t,int j,int r,int k,String id) {
-        if (a==null || a.isFinishing() || a.isDestroyed()) return false;
+    // Serialize native flows across class loaders using the process-shared main queue and lock.
+    private static String occupy(Activity a) {
+        synchronized(WINDOW_LOCK.intern()){
+            String current=System.getProperty(WINDOW_LOCK,"");
+            String owner=Integer.toHexString(System.identityHashCode(a))+":";
+            if(current.startsWith(owner))return "";
+            String token=owner+java.util.UUID.randomUUID();
+            System.setProperty(WINDOW_LOCK,token);
+            return token;
+        }
+    }
+    private static void release(String token) {
+        synchronized(WINDOW_LOCK.intern()){
+            if(token.equals(System.getProperty(WINDOW_LOCK)))System.clearProperty(WINDOW_LOCK);
+        }
+    }
+    // Use a real foreground Activity and a truthful launch result, never claim the user finished the flow.
+    public static String request(Activity a,String op,String s,String page,String ref,int t,int j,int r,int k,String id) {
+        if(a==null||a.isFinishing()||a.isDestroyed())return "no_activity";
         boolean webOp="web".equals(op)||"login".equals(op);
-        if (webOp && (!trusted(s,page)||!trusted(s,ref))) return false;
-        if(!webOp&&!"import".equals(op)&&!"official_export".equals(op))return false;
-        a.runOnUiThread(() -> {
-            if (a.isFinishing() || a.isDestroyed()) return;
+        if(webOp&&(!trusted(s,page)||!trusted(s,ref)))return "bad_url";
+        if(!webOp&&!"import_pick".equals(op)&&!"official_export".equals(op)&&!"clear_all".equals(op))return "bad_operation";
+        java.util.concurrent.FutureTask<String> launch=new java.util.concurrent.FutureTask<>(()->{
+            if(a.isFinishing()||a.isDestroyed())return "no_activity";
+            if(!WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE))return "unsupported";
+            String token=occupy(a);
+            if(token.isEmpty())return "busy";
             Login w=new Login(a,s,page,ref,t,j,r,k,id);
-            try {
-                if (!WebViewFeature.isFeatureSupported("MULTI_PROFILE")) throw new UnsupportedOperationException();
-                w.spaces=new Spaces(a);
-                if(webOp){
-                    w.loginMode="login".equals(op)&&Account.supported(s);
-                    w.autoLogin=w.loginMode;
-                    w.previous=w.spaces.selected(s);
-                    String slot=w.loginMode?w.spaces.stage():w.spaces.profile(s);
-                    w.open(slot);
-                }else if("import".equals(op))w.spaces.importDocument(page);
-                else w.spaces.password(null);
-            } catch (RuntimeException | LinkageError ex) {
-                w.close();
-                if (!a.isFinishing() && !a.isDestroyed()) {
-                    AlertDialog.Builder b=new AlertDialog.Builder(a).setTitle("未能启动独立网页登录")
-                        .setMessage("请检查系统 WebView 和 Operit 的多档案支持。可关闭此提示返回原页。")
-                        .setNegativeButton("关闭",null);
-                    if (webOp) b.setPositiveButton("用浏览器打开",(d,i)->w.external());
-                    try { b.show(); } catch (RuntimeException ignored) { }
+            w.done=()->release(token);
+            try{
+                if("clear_all".equals(op)){
+                    w.confirmClear();
+                }else{
+                    w.spaces=new Spaces(a);
+                    w.spaces.retryRetired();
+                    if(webOp){
+                        w.loginMode="login".equals(op)&&Account.supported(s);
+                        w.autoLogin=w.loginMode;
+                        w.generation=w.spaces.generation();
+                        w.previous=w.spaces.selected(s);
+                        w.open(w.loginMode?w.spaces.stage():w.spaces.profile(s));
+                    }else if("import_pick".equals(op))w.spaces.chooseDocument(w.done);
+                    else w.spaces.password(null,w.done);
                 }
-            }
+                return "opened";
+            }catch(RuntimeException|LinkageError ex){w.close();return "error";}
         });
-        return true;
+        if(Looper.myLooper()==Looper.getMainLooper())launch.run();
+        else if(!new Handler(Looper.getMainLooper()).post(launch))return "error";
+        try{return launch.get(2500,java.util.concurrent.TimeUnit.MILLISECONDS);}
+        catch(java.util.concurrent.TimeoutException e){return "pending";}
+        catch(InterruptedException e){Thread.currentThread().interrupt();return "pending";}
+        catch(java.util.concurrent.ExecutionException e){return "error";}
+    }
+    // Only this explicit local positive button can invoke full account reset.
+    private void confirmClear(){
+        AlertDialog confirm=new AlertDialog.Builder(a).setTitle("清理全部登录状态")
+            .setMessage("将退出云析助手中所有网盘的登录，并清理本插件的独立网页会话。下次使用需重新登录。\n\n不会删除下载文件、任务、下载设置或 .yunx 备份；不影响浏览器及云析原版。")
+            .setNegativeButton("取消",null).setPositiveButton("确认清理",null).create();
+        dialog=confirm;
+        confirm.setOnDismissListener(d->done.run());
+        confirm.show();
+        confirm.getButton(-1).setOnClickListener(v->{
+            confirm.getButton(-1).setEnabled(false);
+            confirm.getButton(-2).setEnabled(false);
+            confirm.setCancelable(false);
+            confirm.setMessage("正在清理本插件的登录状态…");
+            try{
+                new Spaces(a).reset(result->{
+                    confirm.dismiss();
+                    String summary=!result.detached?"未能写入清理状态，请重试。":result.unfinished>0
+                        ?"登录状态已全部解除，部分旧网页数据待重启后清理。重启 Operit 并进入账号页可重试。"
+                        :result.retired>0?"已清理全部登录状态。剩余的空闲网页档案将在重启 Operit 后尝试移除。"
+                        :"已清理全部登录状态。";
+                    if(!a.isFinishing()&&!a.isDestroyed())tell(summary);
+                });
+            }catch(RuntimeException|LinkageError e){confirm.dismiss();tell("无法完成清理，请检查系统 WebView 后重试。");}
+        });
     }
     private void tell(String msg) { Toast.makeText(a,msg,Toast.LENGTH_SHORT).show(); }
     // Only the original user-selected public entry goes to the system handler.
@@ -217,6 +268,7 @@ public final class Login {
     private void back() { if (web!=null && web.canGoBack()) web.goBack(); else close(); }
     // For unsupported providers, keep native WebView persistence without making a login claim.
     private void saveLogin() {
+        if(generation!=spaces.generation()){tell("登录状态已被清理，请重新打开。");close();return;}
         if(!flush()){tell("未能保存网页会话");return;}
         if(!Account.supported(source)&&!spaces.markWebSaved(source,profile)){
             tell("未能保存当前网页档案，请重新打开。");return;
@@ -248,14 +300,14 @@ public final class Login {
                 String result=Identity.verify(source,now);
                 main.post(()->{
                     pending=false;
-                    if(closed||stamp!=sequence||!trusted(source,web.getUrl()))return;
+                    if(closed||stamp!=sequence||generation!=spaces.generation()||!trusted(source,web.getUrl()))return;
                     try {
                         if(!now.equals(Identity.sample(manager,source))){
                             if(manual)status.setText("官网仍在更新会话，请稍后再试");return;
                         }
                         if(Identity.verified(result)){
                             if(!flush()){status.setText("已通过核验，但无法保存；将自动重试");return;}
-                            if(!spaces.promote(source,previous,profile,result)){
+                            if(!spaces.promote(source,previous,profile,result,generation)){
                                 tell("登录状态已被其他操作更新，请重新打开登录页。");close();return;
                             }
                             tell(result.length()==5?"已登录":"已登录 · "+result.substring(5));close();
@@ -285,7 +337,8 @@ public final class Login {
             } catch (RuntimeException ignored) { }
             web=null;
         }
-        if(loginMode&&spaces!=null)spaces.discard(profile);
+        try{if(loginMode&&spaces!=null)spaces.discard(profile);}
+        finally{done.run();}
     }
     private void error(String msg) {
         if (closed) return;

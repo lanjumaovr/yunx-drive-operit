@@ -26,6 +26,10 @@ import {
   title,
   handoff,
   loginWindow,
+  officialPage,
+  openBrowser,
+  trustedWeb as trusted,
+  verifiedProviders,
   loginAccounts,
   recheckLoginAccounts,
   type LoginAccounts,
@@ -49,36 +53,24 @@ const states: Record<string, string> = {
 };
 const origin = (url: string) =>
   /^https:\/\/([a-z\d.-]+)(?::443)?(?:\/|$)/i.exec(url)?.[1]?.toLowerCase() || '';
-// Only navigate to this provider and its own sign-in domains. No JS bridge on remote pages.
-const sites: Record<Drive, string[]> = {
-  quark: ['quark.cn'],
-  uc: ['uc.cn'],
-  xunlei: ['xunlei.com'],
-  baidu: ['baidu.com'],
-  mobile: ['139.com', '10086.cn'],
-  pan123: ['123pan.com', '123pan.cn', '123865.com', '123684.com', '123912.com'],
-  pan115: ['115.com', '115cdn.com', '115rc.com'],
-  guangya: ['guangyapan.com'],
-  lanzou: ['lanzou.com', 'woozooo.com'],
-  ilanzou: ['ilanzou.com'],
+// v1.3.6: presentation labels and neutral badges do not change any provider IDs.
+const accountBadges: Record<Drive, [name: string, mark: string, tint: string]> = {
+  quark: ['夸克网盘', '夸', '#4F3BC5'],
+  uc: ['UC 网盘', 'UC', '#A64D0D'],
+  xunlei: ['迅雷网盘', '雷', '#215DA8'],
+  baidu: ['百度网盘', '百', '#195FAF'],
+  mobile: ['139 网盘', '139', '#187E86'],
+  pan123: ['123 云盘', '123', '#6A43A9'],
+  pan115: ['115 网盘', '115', '#2757A7'],
+  guangya: ['光鸭网盘', '鸭', '#826319'],
+  lanzou: ['蓝奏云', '蓝', '#1F7297'],
+  ilanzou: ['蓝奏优享', '优', '#6B4A9A'],
 };
-function trusted(s: Drive, url: string) {
-  const h = origin(url);
-  return sites[s].some((x) => h === x || h.endsWith('.' + x));
-}
-// Match the provider login landing pages, not the sharing domains (YunX 1.3.1).
-const entryPages: Partial<Record<Drive, string>> = {
-  quark: 'https://pan.quark.cn/?fr=pc&platform=pc',
-  pan123: 'https://yun.123pan.cn/',
-  mobile: 'https://yun.139.com/m/#/login',
-  lanzou: 'https://pc.woozooo.com/mydisk.php',
-};
-const verifiedProviders = new Set<Drive>(['quark', 'uc', 'baidu', 'pan115', 'lanzou']);
 type Web = { s: Drive; url: string; useSaved: boolean };
 type Action = () => void | Promise<void>;
 export default function screen(ctx: ComposeDslContext): ComposeNode {
   const {
-    UI,
+    UI, Modifier,
     MaterialTheme: { colorScheme: C },
   } = ctx;
   const [tab, tabTo] = ctx.useState('tab', 0),
@@ -98,18 +90,25 @@ export default function screen(ctx: ComposeDslContext): ComposeNode {
   const [fallback, setFallback] = ctx.useState<Web | null>('fallback', null);
   const [problem, setProblem] = ctx.useState('loginProblem', '');
   const [accounts, setAccounts] = ctx.useState<LoginAccounts>('accountLabels', {});
+  const [accountDetails, setAccountDetails] = ctx.useState<Drive | null>('accountDetails', null);
   const accountRead = ctx.useRef('accountRead', 0);
   const loginWatch = ctx.useRef<{ stamp: number; value: string }>('loginWatch', { stamp: 0, value: '' });
-  const accountText = (id: Drive) => {
+  // Only show verified status or the actual local web-session state, never credentials.
+  function accountStatus(id: Drive) {
+    const state = accounts[id]?.state;
+    if (state === 'verified') return '已登录';
+    if (state === 'signed_out') return '未登录或会话已失效';
+    if (state === 'saved_web') return '网页会话已保存';
+    return verifiedProviders.has(id) ? state ? '待核验' : '未登录' : '仅网页会话 · 未保存';
+  }
+  // Explain provider capabilities without claiming quota or a real authenticated download.
+  function accountInfo(id: Drive) {
     const a = accounts[id];
-    if (a?.state === 'verified') return a.name ? '已登录 · ' + a.name : '已登录（官网未提供昵称）';
-    if (a?.state === 'signed_out') return '未登录或会话已失效';
-    if (a?.name) return '上次登录：' + a.name + '（待核验）';
-    if (a?.state === 'saved_web') return '网页会话已保存 · 登录是否有效请在官网查看';
-    return verifiedProviders.has(id)
-      ? '未核验 · 打开官网登录后会自动保存'
-      : '仅支持官网网页会话 · 不参与 .yunx 恢复';
-  };
+    if (a?.state === 'verified') return a.name ? '该账号已在插件内通过官网核验。' : '已登录（官网未提供昵称）。';
+    if (a?.state === 'saved_web') return '网页会话已保存在本插件，登录是否有效请在官网查看。';
+    if (!verifiedProviders.has(id)) return '此平台只保留官网网页会话，不参与 .yunx 恢复。';
+    return a?.state === 'signed_out' ? '请重新登录官网以更新本机账号。' : '打开官网登录后会自动核验并保存。';
+  }
   async function refreshAccounts() {
     const gen = ++accountRead.current;
     try {
@@ -122,10 +121,8 @@ export default function screen(ctx: ComposeDslContext): ComposeNode {
         }
       }
     } catch {
-      if (accountRead.current === gen) {
-        loginWatch.current.value = '';
-        setAccounts({});
-      }
+      // A transient bridge error is not proof that the user was signed out.
+      if (accountRead.current === gen) loginWatch.current.value = '';
     }
   }
   // Native dialogs do not change the Compose tab. Refresh briefly while the user is working there.
@@ -134,13 +131,12 @@ export default function screen(ctx: ComposeDslContext): ComposeNode {
     const until = Date.now() + duration;
     const tick = async () => {
       if (loginWatch.current.stamp !== stamp || Date.now() > until) return;
-      // The monitored Android activity must still exist; do not keep a closed route alive.
+      // The Android document picker temporarily pauses Operit. Resume polling when it returns.
       let activity;
       try { activity = Java.getCurrentActivity(); } catch {}
       if (!activity) try { activity = Java.getActivity(); } catch {}
-      if (!activity) return;
-      await refreshAccounts();
-      if (loginWatch.current.stamp === stamp) setTimeout(tick, 800);
+      if (activity) await refreshAccounts();
+      if (loginWatch.current.stamp === stamp) setTimeout(tick, activity ? 800 : 2000);
     };
     setTimeout(tick, 800);
   }
@@ -150,20 +146,10 @@ export default function screen(ctx: ComposeDslContext): ComposeNode {
     await refreshAccounts();
     followAccountChanges(15 * 1000);
   }
-  // Read only the selected URI through native ContentResolver. A canceled picker changes nothing.
-  async function pickArchive() {
-    const picked = await ctx.openFilePicker({
-      picker: 'document',
-      mimeTypes: ['*/*'],
-      allowMultiple: false,
-      persistPermission: false,
-    });
-    if (picked.cancelled) return;
-    const file = picked.files[0];
-    if (picked.files.length !== 1 || !file || !file.uri.startsWith('content://') || file.uri.length > 4096)
-      throw new Notice('请用系统文件选择器选择一个 YunX 加密 .yunx 文件。');
-    await loginWindow('import', 'quark', file.uri);
-    followAccountChanges();
+  // Both AI and dashboard use the same native confirmation, picker, and password UI.
+  async function accountWindow(action: 'import_pick' | 'official_export' | 'clear_all') {
+    await loginWindow(action);
+    if (action !== 'official_export') followAccountChanges(action === 'clear_all' ? 3 * 60 * 1000 : undefined);
   }
   const initialized = ctx.useRef('init', false);
   const small = (text: string) => UI.Text({ text, color: C.onSurfaceVariant, fontSize: 13 });
@@ -237,17 +223,9 @@ export default function screen(ctx: ComposeDslContext): ComposeNode {
   // Keep the initial URL only. Never pass redirect URLs or website data to another app.
   function browser(w: Web) {
     if (!trusted(w.s, w.url)) throw new Notice('该域名不在网盘官网列表。');
-    try {
-      const intent = new (Java.type('android.content.Intent'))('android.intent.action.VIEW');
-      intent.setData(Java.type('android.net.Uri').parse(w.url));
-      intent.addCategory('android.intent.category.BROWSABLE');
-      intent.addFlags(268435456);
-      Java.getApplicationContext().startActivity(intent);
-    } catch {
-      throw new Notice('未能调用系统浏览器。');
-    }
+    openBrowser(w.url);
   }
-  async function openWeb(s: Drive, url = entryPages[s] || `https://${drives[s][1]}/`, useSaved = false) {
+  async function openWeb(s: Drive, url = officialPage(s), useSaved = false) {
     if (!trusted(s, url)) throw new Notice('此分享域名未启用网页登录。请改用云析客户端。');
     const entry = { s, url, useSaved };
     setFallback(entry);
@@ -261,6 +239,79 @@ export default function screen(ctx: ComposeDslContext): ComposeNode {
       setProblem(message(e));
       ctx.showToast(message(e));
     }
+  }
+  // Use locally drawn badges rather than bundling the original app's assets.
+  function accountBadge(id: Drive, nickname?: string) {
+    const [, mark, tint] = accountBadges[id];
+    const letter = nickname ? Array.from(nickname)[0] || mark : mark;
+    const size = nickname ? 52 : 44;
+    return UI.Box({ width: size, height: size, contentAlignment: 'center', backgroundColor: tint, backgroundShape: { cornerRadius: size / 2 } }, [
+      UI.Text({ text: letter, color: '#FFFFFF', fontSize: letter.length > 2 ? 12 : 16, fontWeight: 'bold', maxLines: 1 }),
+    ]);
+  }
+  // One fixed-width menu leaves the rest of the card to title and status.
+  function accountCard(id: Drive) {
+    const [label] = accountBadges[id];
+    const a = accounts[id];
+    const name = a?.state !== 'signed_out' ? a?.name : undefined;
+    return UI.Card({ key: 'account-' + id, fillMaxWidth: true, containerColor: C.surfaceContainerLow, shape: { cornerRadius: 18 } }, [
+      UI.Row({ fillMaxWidth: true, spacing: 10, paddingHorizontal: 12, paddingVertical: 8, verticalAlignment: 'center' }, [
+        accountBadge(id),
+        UI.Column({ weight: 1, spacing: 3 }, [
+          strong(label),
+          ...(name ? [UI.Text({ text: name, color: C.onSurface, fontSize: 14, maxLines: 2, overflow: 'ellipsis' })] : []),
+          UI.Text({ text: accountStatus(id), color: a?.state === 'verified' ? C.primary : C.onSurfaceVariant, fontSize: 12 }),
+        ]),
+        UI.IconButton({ key: 'account-menu-' + id, width: 48, height: 48, enabled: !busy, onClick: () => setAccountDetails(id) }, [
+          UI.Icon({ name: 'MoreVert', size: 24, tint: C.onSurfaceVariant, contentDescription: label + '账号详情' }),
+        ]),
+      ]),
+    ]);
+  }
+  // v1.3.7: keep the ToolPkg route open on Back; only dismiss this bottom-aligned panel.
+  function accountSheet(id: Drive) {
+    const [label] = accountBadges[id];
+    const a = accounts[id];
+    const name = a?.state !== 'signed_out' ? a?.name : undefined;
+    const supported = verifiedProviders.has(id);
+    const saved = a?.state === 'verified' || a?.state === 'saved_web' || (a?.state === 'unknown' && !!name);
+    const close = () => setAccountDetails(null);
+    const open = (useSaved = false) => run(async () => {
+      close();
+      await openWeb(id, undefined, useSaved);
+    });
+    return UI.Dialog({
+      key: 'account-detail-' + id, fillMaxSize: true, containerColor: '#00000000', tonalElevation: 0,
+      onDismissRequest: close, closeOnDismissRequest: false,
+      properties: { usePlatformDefaultWidth: false, dismissOnBackPress: true },
+    }, [
+      UI.Column({ fillMaxSize: true }, [
+        UI.Surface({ key: 'account-detail-outside', weight: 1, fillMaxWidth: true, containerColor: '#00000000', onClick: close }),
+        UI.LazyColumn({
+          fillMaxWidth: true, modifier: Modifier.fillMaxHeight(0.62), spacing: 12,
+          backgroundColor: C.surface, backgroundShape: { topStart: 28, topEnd: 28 },
+          paddingHorizontal: 22, paddingTop: 12, paddingBottom: 16,
+        }, [
+          UI.Box({ fillMaxWidth: true, height: 8, contentAlignment: 'center' }, [
+            UI.Box({ width: 34, height: 4, backgroundColor: C.onSurfaceVariant, backgroundShape: { cornerRadius: 2 } }),
+          ]),
+          row([
+            accountBadge(id, name),
+            UI.Column({ weight: 1, spacing: 5, paddingHorizontal: 7 }, [
+              UI.Text({ text: name || label, color: C.onSurface, fontSize: 21, fontWeight: 'bold' }),
+              small(label + ' · ' + accountStatus(id)),
+            ]),
+            UI.IconButton({ key: 'account-detail-close', width: 48, height: 48, onClick: close }, [
+              UI.Icon({ name: 'Close', size: 22, tint: C.onSurfaceVariant, contentDescription: '关闭账号详情' }),
+            ]),
+          ]),
+          card(strong('登录信息'), small(accountInfo(id))),
+          strong('账号操作'),
+          UI.Button({ fillMaxWidth: true, text: saved ? '继续打开' : supported ? '去登录' : '打开官网', enabled: !busy, onClick: open(saved) }),
+          ...(supported && saved ? [UI.OutlinedButton({ fillMaxWidth: true, text: '重新登录', enabled: !busy, onClick: open() })] : []),
+        ]),
+      ]),
+    ]);
   }
   const body: ComposeNode[] = [];
   if (fallback && (tab === 0 || tab === 2)) {
@@ -434,28 +485,19 @@ export default function screen(ctx: ComposeDslContext): ComposeNode {
       );
   } else if (tab === 2) {
     body.push(
-      card(
-        strong('网页登录'),
-        small('进入此页自动核验登录状态。夸克、UC、百度、115 和蓝奏云在官网确认登录后会自动覆盖该网盘的原登录状态并关闭网页。'),
-        small('其余平台只保留官网网页会话。确认登录后点「保存并关闭」；浏览器或云析原版的登录不会写入这里。'),
-      ),
+      UI.Column({ fillMaxWidth: true, paddingHorizontal: 3, paddingVertical: 6, spacing: 8 }, [
+        UI.Text({ text: '账号', color: C.onSurface, fontSize: 28, fontWeight: 'bold' }),
+        strong('网盘账号'),
+        small('点击右侧 ⋮ 查看状态与登录操作。账号仅保存在本插件，与云析原版和浏览器独立。'),
+        UI.OutlinedButton({ key: 'account-clear-all', text: '清理全部登录状态', fillMaxWidth: true, enabled: !busy, onClick: run(() => accountWindow('clear_all')) }),
+      ]),
+      ...(Object.keys(drives) as Drive[]).map(accountCard),
     );
-    for (const id of Object.keys(drives) as Drive[])
-      body.push(
-        card(
-          row([
-            UI.Column({ weight: 1, spacing: 4 }, [strong(title(id)), small(accountText(id))]),
-            ...(verifiedProviders.has(id) && (accounts[id]?.state === 'verified' || accounts[id]?.state === 'saved_web' || accounts[id]?.name)
-              ? [button('继续打开' + title(id), () => openWeb(id, undefined, true)), button('重新登录' + title(id), () => openWeb(id))]
-              : [button((accounts[id]?.state === 'saved_web' ? '继续打开' : '打开') + title(id), () => openWeb(id))]),
-          ]),
-        ),
-      );
     body.push(
       card(
         strong('登录备份 · 兼容云析'),
         small('使用密码加密。支持夸克、UC、百度、115 和蓝奏云的 .yunx 会话双向导入导出；导入只覆盖核验通过的网盘，不必先导出。其他网盘不变。导出的备份保存在系统「下载」。'),
-        row([button('加密导出 .yunx', () => loginWindow('official_export'), 1), button('选文件导入', pickArchive, 1)]),
+        row([button('加密导出 .yunx', () => accountWindow('official_export'), 1), button('选文件导入', () => accountWindow('import_pick'), 1)]),
       ),
 
     );
@@ -520,7 +562,7 @@ export default function screen(ctx: ComposeDslContext): ComposeNode {
       card(
         strong('开源与许可'),
         small('本插件按 GNU AGPL 第 3 版发布，不附带担保。上游 YunX © 2026 CYQawa。'),
-        small('对应源码在本版本安装包内，也可从同一发布位置获取 yunx_drive-v1.3.4-agpl-source.zip。许可与署名见 LICENSE、NOTICE.md。'),
+        small('对应源码在本版本安装包内，也可从同一发布位置获取 yunx_drive-v1.3.8-agpl-source.zip。许可与署名见 LICENSE、NOTICE.md。'),
       ),
     );
   }
@@ -545,10 +587,11 @@ export default function screen(ctx: ComposeDslContext): ComposeNode {
     },
     [
       row(
-        ['解析', '任务', '登录', '倍速'].map((label, i) =>
+        ['解析', '任务', '账号', '倍速'].map((label, i) =>
           chip(label, tab === i, async () => {
             loginWatch.current.stamp++;
             accountRead.current++;
+            setAccountDetails(null);
             tabTo(i);
             if (i === 1) await refresh();
             if (i === 2) await enterLoginSettings();
@@ -557,6 +600,7 @@ export default function screen(ctx: ComposeDslContext): ComposeNode {
       ),
       ...(busy ? [UI.LinearProgressIndicator({ fillMaxWidth: true })] : []),
       UI.LazyColumn({ key: 'page' + tab, weight: 1, fillMaxWidth: true, spacing: 12 }, body),
+      ...(tab === 2 && accountDetails ? [accountSheet(accountDetails)] : []),
     ],
   );
 }

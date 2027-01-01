@@ -14,8 +14,8 @@ SOURCE = (
     'build.sh', 'pack.py', 'fetch-build-deps.py', 'make-logo.py',
     'src/host-api.d.ts', 'src/main.ts', 'src/screen.ts', 'src/service.ts', 'src/share.ts', 'src/tools.ts',
     'native/Engine.java', 'native/Spaces.java', 'native/Login.java', 'native/Account.java',
-    'native/Identity.java', 'native/Portable.java', 'native/Downloads.java',
-    'tests/PortableTest.java', 'tests/LanzouRegression.java', 'tests/run.cjs',
+    'native/Identity.java', 'native/Portable.java', 'native/Downloads.java', 'native/SessionReset.java',
+    'tests/PortableTest.java', 'tests/LanzouRegression.java', 'tests/SessionResetTest.java', 'tests/run.cjs',
     'tests/EngineRegression.java', 'tests/engine/android/content/Context.java',
     'tests/engine/app/operit/yunx/v1/Downloads.java',
 )
@@ -63,7 +63,10 @@ def main():
     for ref in [manifest['main'], manifest['subpackages'][0]['entry'], *(r['path'] for r in manifest['resources'])]:
         assert ref in RUNTIME, ref
     dex = (ROOT / 'assets/drive.dex').read_bytes()
-    assert dex.startswith(b'dex') and b'app/operit/yunx/login/Login;' in dex
+    if not dex.startswith(b'dex\n') or any(
+        symbol not in dex for symbol in (b'Lapp/operit/yunx/login/Login;', b'Lapp/operit/yunx/login/SessionReset;')
+    ):
+        raise ValueError('Missing v1.3.8 native classes. Run: bash build.sh --rebuild-dex')
     (ROOT / '.work').mkdir(exist_ok=True)
     pkg = archive('yunx_drive.toolpkg', SOURCE + RUNTIME)
     source = archive(f"yunx_drive-v{manifest['version']}-agpl-source.zip", SOURCE)

@@ -10,6 +10,9 @@ import java.io.*;
 import java.util.Locale;
 
 public final class Downloads {
+    // v1.3.5: the Engine workspace (/sdcard) and system Downloads use primary shared storage.
+    static long sharedUsableSpace(){return Environment.getExternalStorageDirectory().getUsableSpace();}
+
     // Copy a verified completed file; keep the source intact until the engine commits completion.
     static String file(Context c,File source,String name) throws IOException {
         try(InputStream in=new FileInputStream(source)){return publish(c,in,source.length(),name);}

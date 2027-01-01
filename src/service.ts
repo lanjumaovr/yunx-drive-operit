@@ -86,76 +86,117 @@ export function handoff(s: Share) {
     info: '已请求云析打开分享，请在云析内选文件并确认。云析独立管理登录、下载设置和进度。',
   };
 }
-// Reuse the native resource for repeated account and task snapshots in the same runtime.
+// Reuse this version's native resource, preferring it to any older DEX still loaded by Operit.
 let loaded: Promise<void> | undefined;
-async function engine() {
+async function nativeReady() {
   loaded ??= (async () => {
-    const path = await ToolPkg.readResource('drive_engine', 'yunx-drive-1.3.4.dex', true);
-    Java.loadDex(path);
+    const path = await ToolPkg.readResource('drive_engine', 'yunx-drive-1.3.8.dex', true);
+    Java.loadDex(path, { childFirstPrefixes: ['app.operit.yunx.'] });
   })().catch((e) => { loaded = undefined; throw e; });
   await loaded;
+}
+async function engine() {
+  await nativeReady();
   return Java.type('app.operit.yunx.v1.Engine');
+}
+// Shared account entry pages; no caller-provided URL is used for login itself.
+const entryPages: Partial<Record<Drive, string>> = {
+  quark: 'https://pan.quark.cn/?fr=pc&platform=pc',
+  pan123: 'https://yun.123pan.cn/',
+  mobile: 'https://yun.139.com/m/#/login',
+  lanzou: 'https://pc.woozooo.com/mydisk.php',
+};
+export const verifiedProviders = new Set<Drive>(['quark', 'uc', 'baidu', 'pan115', 'lanzou']);
+export const officialPage = (s: Drive) => entryPages[s] || `https://${drives[s][1]}/`;
+// Both callers use the same provider boundary instead of opening every recognized share in a browser.
+const webDomains: Record<Drive, string[]> = {
+  quark: ['quark.cn'],
+  uc: ['uc.cn'],
+  xunlei: ['xunlei.com'],
+  baidu: ['baidu.com'],
+  mobile: ['139.com', '10086.cn'],
+  pan123: ['123pan.com', '123pan.cn', '123865.com', '123684.com', '123912.com'],
+  pan115: ['115.com', '115cdn.com', '115rc.com'],
+  guangya: ['guangyapan.com'],
+  lanzou: ['lanzou.com', 'woozooo.com'],
+  ilanzou: ['ilanzou.com'],
+};
+export function trustedWeb(source: Drive, url: string) {
+  const host = /^https:\/\/([a-z\d.-]+)(?::443)?(?:\/|$)/i.exec(url)?.[1]?.toLowerCase();
+  return !!host && webDomains[source].some((domain) => host === domain || host.endsWith('.' + domain));
+}
+// Reject unlisted platform IDs before indexing the registry.
+export function asDrive(source: unknown): Drive {
+  if (typeof source !== 'string' || !Object.prototype.hasOwnProperty.call(drives, source))
+    throw new Notice('请选择受支持的网盘代号；可先调用 accounts。');
+  return source as Drive;
 }
 export type LoginAccount = { state: 'verified' | 'signed_out' | 'unknown' | 'saved_web'; name?: string };
 export type LoginAccounts = Partial<Record<Drive, LoginAccount>>;
-// GUI-only display name and status, not exposed as an AI tool.
+// Whitelist fields and supported platforms, even if a future native version adds more fields.
 export async function loginAccounts(): Promise<LoginAccounts> {
-  await engine();
+  await nativeReady();
   const raw = Java.type('app.operit.yunx.login.Login').accounts(Java.getApplicationContext());
-  return JSON.parse(String(raw)) as LoginAccounts;
+  const values = JSON.parse(String(raw)) as Record<string, LoginAccount | undefined>;
+  const result: LoginAccounts = {};
+  for (const source of Object.keys(drives) as Drive[]) {
+    const entry = values[source];
+    if (!entry || !['verified', 'signed_out', 'unknown', 'saved_web'].includes(entry.state)) continue;
+    const name = typeof entry.name === 'string' && entry.state !== 'signed_out' ? entry.name.slice(0, 80) : '';
+    result[source] = name ? { state: entry.state, name } : { state: entry.state };
+  }
+  return result;
 }
-// Recheck live first-party sessions once; the interface only receives display metadata.
-export async function recheckLoginAccounts() {
-  await engine();
+// User-visible account actions in both surfaces require Operit in the foreground.
+function foreground() {
   let activity;
   try { activity = Java.getCurrentActivity(); } catch {}
   if (!activity) try { activity = Java.getActivity(); } catch {}
-  if (activity) Java.type('app.operit.yunx.login.Login').refresh(activity);
+  if (!activity) throw new Notice('未取得前台窗口，请把 Operit 留在前台后重试。');
+  return activity;
 }
-// v1.3: UI actions only; credentials and archive passwords never enter the JS bridge.
-export async function loginWindow(
-  op: 'web' | 'login' | 'official_export' | 'import',
-  source: Drive = 'quark',
-  url = '',
-  resume = '',
-) {
-  const c = op === 'web' || op === 'login' ? await settings().catch(() => defaults()) : defaults();
+// Recheck live first-party sessions once; callers may read the refreshed metadata afterwards.
+export async function recheckLoginAccounts() {
+  const activity = foreground();
+  await nativeReady();
+  if (!Java.type('app.operit.yunx.login.Login').refresh(activity))
+    throw new Notice('不能发起核验：请让 Operit 保持前台，并检查系统 WebView 的独立档案支持。');
+}
+type WindowOp = 'web' | 'login' | 'official_export' | 'import_pick' | 'clear_all';
+// Only native code controls confirmations, file selection, sign-in and encrypted archive passwords.
+export async function loginWindow(op: WindowOp, source: Drive = 'quark', url = '', resume = '') {
+  const activity = foreground();
+  const web = op === 'web' || op === 'login';
+  const c = web ? await settings().catch(() => defaults()) : defaults();
+  let result;
   try {
-    await engine();
+    await nativeReady();
+    result = String(Java.type('app.operit.yunx.login.Login').request(
+      activity, op, source, web ? url || officialPage(source) : '', `https://${drives[source][1]}/`,
+      c.profiles[source], c.tasks, c.retry, c.limit_kib, resume,
+    ));
   } catch {
-    throw new Notice('未能加载网页登录组件，请重新打开云析助手或改用浏览器。');
+    throw new Notice('未能打开云析助手的本机窗口，请重新打开 Operit 后重试。');
   }
-  let activity;
+  if (result === 'pending') return 'window_requested' as const;
+  if (result !== 'opened') {
+    throw new Notice(result === 'busy' ? '请先关闭上一个云析助手窗口。'
+      : result === 'bad_url' ? '此域名未启用独立网页登录，请改用云析客户端。'
+      : result === 'unsupported' ? '系统 WebView 不支持独立网页档案，未修改登录。'
+      : result === 'no_activity' ? '未取得前台窗口，请把 Operit 留在前台后重试。'
+      : '未能打开云析助手的本机窗口，请重试。');
+  }
+  return 'awaiting_user' as const;
+}
+// Reuse the original provider session. A trusted public share can also be opened in the system browser.
+export function openBrowser(url: string) {
   try {
-    activity = Java.getCurrentActivity();
-  } catch {
-    /* Some builds only expose getActivity. */
-  }
-  if (!activity)
-    try {
-      activity = Java.getActivity();
-    } catch {}
-  if (!activity) throw new Notice('未取得前台窗口，请在 Operit 前台重试。');
-  try {
-    const page = Java.type('app.operit.yunx.login.Login');
-    if (
-      !page.show(
-        activity,
-        op,
-        source,
-        url,
-        `https://${drives[source][1]}/`,
-        c.profiles[source],
-        c.tasks,
-        c.retry,
-        c.limit_kib,
-        resume,
-      )
-    )
-      throw new Error();
-  } catch {
-    throw new Notice('未能打开本机窗口，请重试或用浏览器打开官网。');
-  }
+    const intent = new (Java.type('android.content.Intent'))('android.intent.action.VIEW');
+    intent.setData(Java.type('android.net.Uri').parse(url));
+    intent.addCategory('android.intent.category.BROWSABLE');
+    intent.addFlags(268435456);
+    Java.getApplicationContext().startActivity(intent);
+  } catch { throw new Notice('未能调用系统浏览器。'); }
 }
 const idRx = /^[a-f0-9]{16}$/;
 export function workers(c: Settings, s: Source) {
@@ -235,7 +276,8 @@ const errors: Record<string, string> = {
   HTTPS: '只允许公开 HTTPS。',
   RANGE: '分片范围或长度与原文件不符，已停止，请重新下载。',
   ENCODING: '源站返回不支持的内容编码，已停止。',
-  SPACE: '空间不足。',
+  SPACE: '空间不足，下载时需同时容纳临时文件和成品。',
+  CLEANUP: '临时文件未能清理，请稍后刷新重试。',
   SIZE: '文件长度异常。',
   TIMEOUT: '连接超时。',
   IO: '网络或磁盘读写失败。',
