@@ -18,4 +18,13 @@ function registerToolPkg() {
         icon: Icons.CloudDownload,
         order: 212,
     });
+    // Open the same dashboard directly from the host's main sidebar.
+    ToolPkg.registerNavigationEntry({
+        id: 'yunx_drive_sidebar',
+        route,
+        surface: 'main_sidebar_plugins',
+        title,
+        icon: Icons.CloudDownload,
+        order: 212,
+    });
 }
