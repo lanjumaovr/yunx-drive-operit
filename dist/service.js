@@ -98,7 +98,7 @@ function handoff(s) {
 let loaded;
 async function nativeReady() {
     loaded ?? (loaded = (async () => {
-        const path = await ToolPkg.readResource('drive_engine', 'yunx-drive-1.3.8.dex', true);
+        const path = await ToolPkg.readResource('drive_engine', 'yunx-drive-1.3.9.dex', true);
         Java.loadDex(path, { childFirstPrefixes: ['app.operit.yunx.'] });
     })().catch((e) => { loaded = undefined; throw e; }));
     await loaded;
