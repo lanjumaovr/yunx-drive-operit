@@ -82,12 +82,19 @@ async function tests() {
   const published = D.records(doneFields.join(String.fromCharCode(9)))[0];
   assert(published.path.endsWith('/Download/a (1).bin'));
   console.log('PASS: 10 providers, extraction, public-list fixtures, file selection, settings, jobs');
-  let route, nav, resp;
+  let route, resp;
+  const navigation = [];
   global.Icons = { CloudDownload: 'CloudDownload' };
-  global.ToolPkg = { registerUiRoute: (r) => (route = r), registerNavigationEntry: (r) => (nav = r) };
+  global.ToolPkg = { registerUiRoute: (r) => (route = r), registerNavigationEntry: (r) => navigation.push(r) };
   require('../dist/main.js').registerToolPkg();
-  assert.equal(route.route, nav.route);
-  assert.equal(nav.surface, 'toolbox');
+  assert.equal(route.route, 'toolpkg:yunx_drive:ui:dashboard');
+  // Both host surfaces must open the existing dashboard, without a separate action.
+  assert.deepEqual(navigation.map(({ id, surface, route, action }) => ({ id, surface, route, action })), [
+    { id: 'yunx_drive_toolbox', surface: 'toolbox', route: route.route, action: undefined },
+    { id: 'yunx_drive_sidebar', surface: 'main_sidebar_plugins', route: route.route, action: undefined },
+  ]);
+  assert.deepEqual(navigation[1].title, { zh: '云析助手', en: 'YunX Drive' });
+  assert.equal(navigation[1].icon, Icons.CloudDownload);
   const store = {},
     refs = {};
   const UI = new Proxy(
