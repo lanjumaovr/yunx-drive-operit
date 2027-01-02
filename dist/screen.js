@@ -423,7 +423,7 @@ function screen(ctx) {
                 change(c);
                 ctx.showToast('下载设置已保存');
             }, 1),
-        ]), card(strong('开源与许可'), small('本插件按 GNU AGPL 第 3 版发布，不附带担保。上游 YunX © 2026 CYQawa。'), small('对应源码在本版本安装包内，也可从同一发布位置获取 yunx_drive-v1.3.8-agpl-source.zip。许可与署名见 LICENSE、NOTICE.md。')));
+        ]), card(strong('开源与许可'), small('本插件按 GNU AGPL 第 3 版发布，不附带担保。上游 YunX © 2026 CYQawa。'), small('对应源码在本版本安装包内，也可从同一发布位置获取 yunx_drive-v1.3.9-agpl-source.zip。许可与署名见 LICENSE、NOTICE.md。')));
     }
     return UI.Column({
         fillMaxSize: true,
