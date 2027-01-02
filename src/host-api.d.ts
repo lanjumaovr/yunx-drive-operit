@@ -75,7 +75,7 @@ declare const ToolPkg: {
     params: Record<string, unknown>; title: Record<string, string>;
   }): void;
   registerNavigationEntry(entry: {
-    id: string; route: string; surface: 'toolbox'; title: Record<string, string>; icon: unknown; order: number;
+    id: string; route: string; surface: 'toolbox' | 'main_sidebar_plugins'; title: Record<string, string>; icon: unknown; order: number;
   }): void;
 };
 
