@@ -4,7 +4,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 {
   "name": "yunx_drive_tools",
   "display_name": "云析助手 · 网盘下载",
-  "description": "非官方 v1.3.8。支持十种网盘分享识别、公开目录、HTTPS 分片下载、云析客户端交接、插件账号状态、网页登录、加密 .yunx 备份和登录清理。不得传入或索取账号密码、Cookie、档案密码或登录凭据；网页登录和备份由用户在原生前台完成。",
+  "description": "非官方 v1.3.9。支持十种网盘分享识别、公开目录、HTTPS 分片下载、云析客户端交接、插件账号状态、网页登录、加密 .yunx 备份和登录清理。不得传入或索取账号密码、Cookie、档案密码或登录凭据；网页登录和备份由用户在原生前台完成。",
   "category": "Utility",
   "tools": [
     {
